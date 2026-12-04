@@ -276,15 +276,20 @@ AmtPtpServiceTouchInputInterrupt(
 		&CurrentPerfCounter
 	);
 
-	// Scan time is in 100us
-	PerfCounterDelta = (CurrentPerfCounter.QuadPart - DeviceContext->PerfCounter.QuadPart) / 100;
-	// Only two bytes allocated
-	if (PerfCounterDelta > 0xFF)
+	// Scan time is a monotonically increasing counter in 100us units that wraps at 0xFFFF.
+	// Split the conversion so that the multiplication can never overflow.
+	PerfCounterDelta = CurrentPerfCounter.QuadPart - DeviceContext->PerfCounter.QuadPart;
+	if (PerfCounterDelta < 0 || DeviceContext->PerfFrequency.QuadPart <= 0)
 	{
-		PerfCounterDelta = 0xFF;
+		PerfCounterDelta = 0;
+	}
+	else
+	{
+		PerfCounterDelta = (PerfCounterDelta / DeviceContext->PerfFrequency.QuadPart) * 10000 +
+			(PerfCounterDelta % DeviceContext->PerfFrequency.QuadPart) * 10000 / DeviceContext->PerfFrequency.QuadPart;
 	}
 
-	PtpReport.ScanTime = (USHORT) PerfCounterDelta;
+	PtpReport.ScanTime = (USHORT) (PerfCounterDelta & 0xFFFF);
 
 	// Allocate output memory.
 	Status = WdfRequestRetrieveOutputMemory(
@@ -471,15 +476,20 @@ AmtPtpServiceTouchInputInterruptType5(
 		&CurrentPerfCounter
 	);
 
-	// Scan time is in 100us
-	PerfCounterDelta = (CurrentPerfCounter.QuadPart - DeviceContext->PerfCounter.QuadPart) / 100;
-	// Only two bytes allocated
-	if (PerfCounterDelta > 0xFF)
+	// Scan time is a monotonically increasing counter in 100us units that wraps at 0xFFFF.
+	// Split the conversion so that the multiplication can never overflow.
+	PerfCounterDelta = CurrentPerfCounter.QuadPart - DeviceContext->PerfCounter.QuadPart;
+	if (PerfCounterDelta < 0 || DeviceContext->PerfFrequency.QuadPart <= 0)
 	{
-		PerfCounterDelta = 0xFF;
+		PerfCounterDelta = 0;
+	}
+	else
+	{
+		PerfCounterDelta = (PerfCounterDelta / DeviceContext->PerfFrequency.QuadPart) * 10000 +
+			(PerfCounterDelta % DeviceContext->PerfFrequency.QuadPart) * 10000 / DeviceContext->PerfFrequency.QuadPart;
 	}
 
-	PtpReport.ScanTime = (USHORT) PerfCounterDelta;
+	PtpReport.ScanTime = (USHORT) (PerfCounterDelta & 0xFFFF);
 
 	// Type 5 finger report
 	if (DeviceContext->IsSurfaceReportOn) {

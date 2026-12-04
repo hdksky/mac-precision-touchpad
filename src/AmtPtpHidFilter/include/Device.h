@@ -14,6 +14,12 @@ DEFINE_GUID(GUID_DEVICEINTERFACE_AmtPtpHidFilter,
 #define HID_VID_APPLE_USB 0x05ac
 #define HID_VID_APPLE_BT  0x004c
 #define HID_PID_MAGIC_TRACKPAD_2 0x0265
+// Magic Trackpad (USB-C, 2024): protocol-identical to Magic Trackpad 2
+#define HID_PID_MAGIC_TRACKPAD_2_USBC 0x0324
+
+// Input report IDs carrying multi-touch frames (same values as Linux hid-magicmouse)
+#define HID_REPORTID_MT2_TOUCH_USB 0x02
+#define HID_REPORTID_MT2_TOUCH_BT  0x31
 
 /* device-specific parameters */
 typedef struct _BCM5974_PARAM {
@@ -37,6 +43,7 @@ typedef struct _DEVICE_CONTEXT
     size_t InputFingerSize;
     size_t InputFingerDelta;
     size_t InputButtonDelta;
+    UCHAR  InputReportId;
     BCM5974_PARAM X;
     BCM5974_PARAM Y;
 
@@ -51,9 +58,12 @@ typedef struct _DEVICE_CONTEXT
 
     // Device State
     BOOLEAN DeviceConfigured;
+    BOOLEAN DevicePoweredOn;
 
     // PTP report specific
-    LARGE_INTEGER   LastReportTime;
+    // Scan time is reported relative to this timestamp (PTP spec: 100us units, wraps at 0xFFFF)
+    LARGE_INTEGER   ScanTimeBase;
+    LARGE_INTEGER   PerfFrequency;
     BOOLEAN         PtpInputOn;
     BOOLEAN         PtpReportTouch;
     BOOLEAN         PtpReportButton;

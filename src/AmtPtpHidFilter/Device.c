@@ -124,6 +124,8 @@ PtpFilterPrepareHardware(
     deviceContext->ProductID = 0;
     deviceContext->VersionNumber = 0;
     deviceContext->DeviceConfigured = FALSE;
+    deviceContext->DevicePoweredOn = FALSE;
+    deviceContext->InputReportId = 0;
 
     TraceEvents(TRACE_LEVEL_INFORMATION, TRACE_DEVICE, "%!FUNC! Exit, Status = %!STATUS!", status);
     return status;
@@ -138,9 +140,10 @@ PtpFilterDeviceD0Entry(
     NTSTATUS status = STATUS_SUCCESS;
 
     PAGED_CODE();
-    UNREFERENCED_PARAMETER(Device);
     UNREFERENCED_PARAMETER(PreviousState);
     TraceEvents(TRACE_LEVEL_INFORMATION, TRACE_DEVICE, "%!FUNC! Entry");
+
+    PtpFilterGetContext(Device)->DevicePoweredOn = TRUE;
 
     TraceEvents(TRACE_LEVEL_INFORMATION, TRACE_DEVICE, "%!FUNC! Exit, Status = %!STATUS!", status);
     return status;
@@ -164,6 +167,11 @@ PtpFilterDeviceD0Exit(
 
     // Reset device state
     deviceContext->DeviceConfigured = FALSE;
+    deviceContext->DevicePoweredOn = FALSE;
+
+    // A pending recovery attempt must not touch the transport while it is powered down.
+    // Don't wait here: the callback itself may be blocked on the transport.
+    WdfTimerStop(deviceContext->HidTransportRecoveryTimer, FALSE);
 
     // Cancelling all outstanding requests
     while (NT_SUCCESS(status)) {
@@ -233,8 +241,8 @@ PtpFilterSelfManagedIoInit(
         goto exit;
     }
 
-    // Stamp last query performance counter
-    KeQueryPerformanceCounter(&deviceContext->LastReportTime);
+    // Restart the scan time counter
+    deviceContext->ScanTimeBase = KeQueryPerformanceCounter(&deviceContext->PerfFrequency);
 
     // Set device state
     deviceContext->DeviceConfigured = TRUE;
@@ -270,10 +278,11 @@ PtpFilterSelfManagedIoRestart(
     else {
         TraceEvents(TRACE_LEVEL_ERROR, TRACE_DEVICE, "%!FUNC! HID detour should already complete here");
         status = STATUS_INVALID_STATE_TRANSITION;
+        goto exit;
     }
 
-    // Stamp last query performance counter
-    KeQueryPerformanceCounter(&deviceContext->LastReportTime);
+    // Restart the scan time counter
+    deviceContext->ScanTimeBase = KeQueryPerformanceCounter(&deviceContext->PerfFrequency);
 
     // Set device state
     deviceContext->DeviceConfigured = TRUE;
@@ -304,13 +313,15 @@ PtpFilterConfigureMultiTouch(
     deviceContext = PtpFilterGetContext(Device); 
     
     // Check if this device is supported for configuration.
-    // So far in this prototype, we support Magic Trackpad 2 in USB (05AC:0265) or Bluetooth mode (004c:0265)
+    // So far in this prototype, we support Magic Trackpad 2 in USB (05AC:0265) or Bluetooth mode (004c:0265),
+    // and the USB-C Magic Trackpad (2024, PID 0324) which shares the same protocol.
     if (deviceContext->VendorID != HID_VID_APPLE_USB && deviceContext->VendorID != HID_VID_APPLE_BT) {
         TraceEvents(TRACE_LEVEL_ERROR, TRACE_DEVICE, "%!FUNC! Vendor not supported: 0x%x", deviceContext->VendorID);
         status = STATUS_NOT_SUPPORTED;
         goto exit;
     }
-    if (deviceContext->ProductID != HID_PID_MAGIC_TRACKPAD_2) {
+    if (deviceContext->ProductID != HID_PID_MAGIC_TRACKPAD_2 &&
+        deviceContext->ProductID != HID_PID_MAGIC_TRACKPAD_2_USBC) {
         TraceEvents(TRACE_LEVEL_ERROR, TRACE_DEVICE, "%!FUNC! Product not supported: 0x%x", deviceContext->ProductID);
         status = STATUS_NOT_SUPPORTED;
         goto exit;
@@ -324,6 +335,7 @@ PtpFilterConfigureMultiTouch(
         deviceContext->InputHeaderSize = HOFFSET_TYPE_USB_5;
         deviceContext->InputFingerDelta = FDELTA_TYPE5;
         deviceContext->InputButtonDelta = BOFFSET_TYPE5;
+        deviceContext->InputReportId = HID_REPORTID_MT2_TOUCH_USB;
 
         deviceContext->X.snratio = 250;
         deviceContext->X.min = -3678;
@@ -345,6 +357,7 @@ PtpFilterConfigureMultiTouch(
         deviceContext->InputHeaderSize = HOFFSET_TYPE_BTH_5;
         deviceContext->InputFingerDelta = FDELTA_TYPE5;
         deviceContext->InputButtonDelta = BOFFSET_TYPE5;
+        deviceContext->InputReportId = HID_REPORTID_MT2_TOUCH_BT;
 
         deviceContext->X.snratio = 250;
         deviceContext->X.min = -3678;
@@ -432,6 +445,12 @@ PtpFilterRecoveryTimerCallback(
 
     device = WdfTimerGetParentObject(Timer);
     deviceContext = PtpFilterGetContext(device);
+
+    // The device went to low power after this timer was queued; D0 entry will reconfigure it.
+    if (deviceContext->DevicePoweredOn == FALSE) {
+        TraceEvents(TRACE_LEVEL_INFORMATION, TRACE_DEVICE, "%!FUNC! Device is not in D0, skip recovery");
+        return;
+    }
 
     // We will try to reinitialize the device
     status = PtpFilterSelfManagedIoRestart(device);

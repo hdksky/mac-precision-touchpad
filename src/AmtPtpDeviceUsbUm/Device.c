@@ -538,7 +538,10 @@ AmtPtpEvtDeviceD0Entry(
 		}
 	}
 
-	// Get current time counter
+	// Restart the scan time counter
+	QueryPerformanceFrequency(
+		&pDeviceContext->PerfFrequency
+	);
 	QueryPerformanceCounter(
 		&pDeviceContext->PerfCounter
 	);

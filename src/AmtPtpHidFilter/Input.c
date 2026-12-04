@@ -159,13 +159,33 @@ PtpFilterInputRequestCompletionCallback(
 		goto cleanup;
 	}
 
-	// Pre-flight check 1: if size is 0, this is not something we need. Ignore the read, and issue next request.
-	if (responseLength <= 0) {
+	// Pre-flight check 1: the transport read itself failed. Don't re-issue immediately, otherwise a
+	// disconnected/suspended Bluetooth transport turns into a busy loop of failing reads.
+	status = Params->IoStatus.Status;
+	if (!NT_SUCCESS(status)) {
+		if (status == STATUS_DEVICE_NOT_CONNECTED || status == STATUS_NO_SUCH_DEVICE ||
+			status == STATUS_DELETE_PENDING || deviceContext->DevicePoweredOn == FALSE) {
+			// Device is leaving or powering down. D0 entry / re-pairing will restart the pipe.
+			TraceEvents(TRACE_LEVEL_INFORMATION, TRACE_INPUT, "%!FUNC! Transport read ended with %!STATUS!", status);
+		}
+		else {
+			// Includes cancellation while in D0: back off and let the recovery timer re-issue the read,
+			// so that queued PTP requests are not left without a transport read.
+			TraceEvents(TRACE_LEVEL_ERROR, TRACE_INPUT, "%!FUNC! Transport read failed with %!STATUS!. Attempt to reconfigure the device.", status);
+			deviceContext->DeviceConfigured = FALSE;
+			WdfTimerStart(deviceContext->HidTransportRecoveryTimer, WDF_REL_TIMEOUT_IN_SEC(3));
+		}
+		goto cleanup;
+	}
+
+	// Pre-flight check 2: if size is 0, or this is not a multi-touch frame (e.g. battery/status reports
+	// sent over Bluetooth), this is not something we need. Ignore the read, and issue next request.
+	if (responseLength <= 0 || responseBuffer == NULL || responseBuffer[0] != deviceContext->InputReportId) {
 		WdfWorkItemEnqueue(requestContext->DeviceContext->HidTransportRecoveryWorkItem);
 		goto cleanup;
 	}
 
-	// Pre-flight check 2: the response size should be sane
+	// Pre-flight check 3: the response size should be sane
 	if (responseLength < deviceContext->InputHeaderSize || (responseLength - deviceContext->InputHeaderSize) % deviceContext->InputFingerSize != 0) {
 		TraceEvents(TRACE_LEVEL_INFORMATION, TRACE_INPUT, "%!FUNC! Malformed input received. Length = %llu. Attempt to reconfigure the device.", responseLength);
 		WdfTimerStart(deviceContext->HidTransportRecoveryTimer, WDF_REL_TIMEOUT_IN_SEC(3));
@@ -180,14 +200,22 @@ PtpFilterInputRequestCompletionCallback(
 	}
 
 	// Report header
+	RtlZeroMemory(&ptpOutputReport, sizeof(ptpOutputReport));
 	ptpOutputReport.ReportID = REPORTID_MULTITOUCH;
 	ptpOutputReport.IsButtonClicked = 0;
 
-	// Capture current timestamp and get input delta in 100us unit
-	KeQueryPerformanceCounter(&currentTSC);
-	tSCDelta = (currentTSC.QuadPart - deviceContext->LastReportTime.QuadPart) / 100;
-	ptpOutputReport.ScanTime = (tSCDelta >= 0xFF) ? 0xFF : (USHORT)tSCDelta;
-	deviceContext->LastReportTime.QuadPart = currentTSC.QuadPart;
+	// PTP scan time is a monotonically increasing counter in 100us units that wraps at 0xFFFF.
+	// Split the conversion so that the multiplication can never overflow.
+	currentTSC = KeQueryPerformanceCounter(NULL);
+	tSCDelta = currentTSC.QuadPart - deviceContext->ScanTimeBase.QuadPart;
+	if (tSCDelta < 0 || deviceContext->PerfFrequency.QuadPart <= 0) {
+		tSCDelta = 0;
+	}
+	else {
+		tSCDelta = (tSCDelta / deviceContext->PerfFrequency.QuadPart) * 10000 +
+			(tSCDelta % deviceContext->PerfFrequency.QuadPart) * 10000 / deviceContext->PerfFrequency.QuadPart;
+	}
+	ptpOutputReport.ScanTime = (USHORT)(tSCDelta & 0xFFFF);
 
 	// Report required content
 	// Touch

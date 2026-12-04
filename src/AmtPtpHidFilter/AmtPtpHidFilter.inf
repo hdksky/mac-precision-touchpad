@@ -29,14 +29,14 @@ AmtPtpHidFilter.sys  = 1,,
 ;*****************************************
 
 [Manufacturer]
-%ManufacturerName%=Standard,NT$ARCH$.10.0
+%ManufacturerName%=Standard,NT$ARCH$.10.0...16299
 
-[Standard.NT$ARCH$.10.0]
+[Standard.NT$ARCH$.10.0...16299]
 ; Driver migration: if this user installed the old Precision Touch Driver, install the generic HID USB driver for them
 %AmtPtpHidRootDevice.DeviceDesc%=StandardUsbHid_Device, USB\Vid_05ac&Pid_0265&MI_01
 
 ; The fact is, you can't filter HIDUSB or friends directly, because they load the export driver called
-; HIDCLASS which overrides their IO Major Function pointers. Therefore we still implement our own HID miniport 
+; HIDCLASS which overrides their IO Major Function pointers. Therefore we still implement our own HID miniport
 ; transport, but in fact reusing the underlying HID transport (either Bluetooth or USB).
 ; Some high-level patches involved to modify the underlying driver IO handlers.
 %AmtPtpHidFilter.DeviceDesc%=AmtPtpHidFilter_MiniPortDevice, HID\VID_05AC&PID_0265&REV_0855&MI_01&Col01
@@ -45,6 +45,14 @@ AmtPtpHidFilter.sys  = 1,,
 %AmtPtpHidFilter.NullDeviceDesc%=AmtPtpHidFilter_NullDevice, HID\VID_05AC&PID_0265&REV_0855&MI_01&Col02
 %AmtPtpHidFilter.NullDeviceDesc%=AmtPtpHidFilter_NullDevice, HID\VID_05AC&PID_0265&REV_0855&MI_01&Col03
 %AmtPtpHidFilter.NullDeviceDesc%=AmtPtpHidFilter_NullDevice, HID\{00001124-0000-1000-8000-00805f9b34fb}_VID&0001004c_PID&0265&Col02
+
+; Magic Trackpad (USB-C, 2024) - PID 0324, same protocol as Magic Trackpad 2.
+; NOTE: the USB HID REV field (REV_0855 above is MT2-specific firmware rev) and the BT PID are
+; assumed/unknown for this model. Verify "Hardware Ids" in Device Manager on real hardware and
+; adjust REV_xxxx / PID accordingly. A REV mismatch means the hardware id won't match and the
+; filter won't bind.
+%AmtPtpHidFilter.DeviceDesc%=AmtPtpHidFilter_MiniPortDevice, HID\{00001124-0000-1000-8000-00805f9b34fb}_VID&0001004c_PID&0324&Col01
+%AmtPtpHidFilter.NullDeviceDesc%=AmtPtpHidFilter_NullDevice, HID\{00001124-0000-1000-8000-00805f9b34fb}_VID&0001004c_PID&0324&Col02
 
 [FilterDriver_Payload]
 AmtPtpHidFilter.sys
